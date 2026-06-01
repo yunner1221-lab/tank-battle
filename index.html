@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>坦克大战</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            background: #111;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        .game-wrapper {
+            text-align: center;
+        }
+
+        h1 {
+            color: #4a4;
+            font-size: 2rem;
+            margin-bottom: 10px;
+            letter-spacing: 6px;
+            text-shadow: 0 0 10px rgba(68, 170, 68, 0.5);
+        }
+
+        canvas {
+            border: 2px solid #333;
+            background: #1a1a1a;
+            display: block;
+            margin: 0 auto;
+        }
+
+        .info {
+            color: #888;
+            margin-top: 10px;
+            font-size: 0.85rem;
+            letter-spacing: 2px;
+        }
+
+        .info span {
+            color: #4a4;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="game-wrapper">
+        <h1>坦 克 大 战</h1>
+        <canvas id="game" width="600" height="500"></canvas>
+        <p class="info">
+            方向键 <span>W A S D</span> 或 <span>&uarr;&darr;&larr;&rarr;</span> 移动 &nbsp;|&nbsp;
+            空格 <span>SPACE</span> 发射 &nbsp;|&nbsp; 击杀得分: <span id="score">0</span>
+        </p>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('game');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score');
+
+        const W = canvas.width;
+        const H = canvas.height;
+        const TILE = 40;
+
+        // Game state
+        let score = 0;
+        let gameOver = false;
+        let keys = {};
+
+        // Player tank
+        const player = {
+            x: 280, y: 420,
+            w: 36, h: 36,
+            speed: 3,
+            dir: 'up',
+            color: '#4a4',
+            reload: 0
+        };
+
+        // Enemies
+        let enemies = [];
+        // Bullets
+        let bullets = [];
+        // Walls
+        let walls = [];
+
+        // Generate map walls
+        function generateWalls() {
+            walls = [];
+            // Border walls (not full border, just blocks)
+            for (let x = 0; x < W; x += TILE) {
+                walls.push({ x, y: 0, w: TILE, h: TILE });
+                walls.push({ x, y: H - TILE, w: TILE, h: TILE });
+            }
+            for (let y = TILE; y < H - TILE; y += TILE) {
+                walls.push({ x: 0, y, w: TILE, h: TILE });
+                walls.push({ x: W - TILE, y, w: TILE, h: TILE });
+            }
+            // Inner walls
+            const layout = [
+                [2,2],[2,4],[2,6],[2,8],[2,10],
+                [4,2],[4,4],[4,6],[4,8],[4,10],
+                [6,2],[6,3],[6,4],[6,6],[6,7],[6,8],[6,10],
+                [8,2],[8,4],[8,6],[8,8],[8,10],
+                [10,2],[10,3],[10,4],[10,5],[10,6],[10,7],[10,8],[10,9],[10,10],
+                [12,2],[12,8],[12,10],
+            ];
+            for (const [cx, cy] of layout) {
+                walls.push({ x: cx * TILE, y: cy * TILE, w: TILE, h: TILE });
+            }
+        }
+
+        function spawnEnemy() {
+            const spawns = [
+                { x: 120, y: 40 }, { x: 280, y: 40 }, { x: 440, y: 40 }
+            ];
+            const sp = spawns[Math.floor(Math.random() * spawns.length)];
+            // Check overlap
+            const tooClose = enemies.some(e =>
+                Math.abs(e.x - sp.x) < 50 && Math.abs(e.y - sp.y) < 50
+            );
+            if (tooClose || enemies.length >= 4) return;
+            enemies.push({
+                x: sp.x, y: sp.y,
+                w: 36, h: 36,
+                speed: 1.2,
+                dir: 'down',
+                color: '#c44',
+                reload: 0,
+                moveTimer: 0,
+                moveDir: 'down'
+            });
+        }
+
+        function rectsCollide(a, b) {
+            return a.x < b.x + b.w && a.x + a.w > b.x &&
+                   a.y < b.y + b.h && a.y + a.h > b.y;
+        }
+
+        function canMove(obj, dx, dy) {
+            const test = { x: obj.x + dx, y: obj.y + dy, w: obj.w, h: obj.h };
+            // Canvas bounds
+            if (test.x < 0 || test.x + test.w > W || test.y < 0 || test.y + test.h > H) return false;
+            // Walls
+            for (const w of walls) {
+                if (rectsCollide(test, w)) return false;
+            }
+            // Player-enemy collision
+            if (obj !== player) {
+                if (rectsCollide(test, player)) return false;
+            }
+            // Enemy-enemy collision
+            if (obj !== player) {
+                for (const e of enemies) {
+                    if (e !== obj && rectsCollide(test, e)) return false;
+                }
+            }
+            // Player vs enemy
+            if (obj === player) {
+                for (const e of enemies) {
+                    if (rectsCollide(test, e)) return false;
+                }
+            }
+            return true;
+        }
+
+        function shoot(shooter, dir, color) {
+            const cx = shooter.x + shooter.w / 2;
+            const cy = shooter.y + shooter.h / 2;
+            const spd = shooter === player ? 6 : 3;
+            let vx = 0, vy = 0;
+            if (dir === 'up') vy = -spd;
+            if (dir === 'down') vy = spd;
+            if (dir === 'left') vx = -spd;
+            if (dir === 'right') vx = spd;
+            bullets.push({ x: cx - 2.5, y: cy - 2.5, w: 5, h: 5, vx, vy, color, from: shooter });
+        }
+
+        // Input
+        window.addEventListener('keydown', e => {
+            keys[e.key.toLowerCase()] = true;
+            if (e.key === ' ' || e.key === 'Spacebar') {
+                e.preventDefault();
+                if (!gameOver && player.reload <= 0) {
+                    shoot(player, player.dir, '#4f4');
+                    player.reload = 15;
+                }
+            }
+        });
+        window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+        function update() {
+            if (gameOver) return;
+
+            // Player movement
+            let dx = 0, dy = 0;
+            if (keys['w'] || keys['arrowup']) { dy = -player.speed; player.dir = 'up'; }
+            else if (keys['s'] || keys['arrowdown']) { dy = player.speed; player.dir = 'down'; }
+            else if (keys['a'] || keys['arrowleft']) { dx = -player.speed; player.dir = 'left'; }
+            else if (keys['d'] || keys['arrowright']) { dx = player.speed; player.dir = 'right'; }
+            if (canMove(player, dx, 0)) player.x += dx;
+            if (canMove(player, 0, dy)) player.y += dy;
+
+            if (player.reload > 0) player.reload--;
+
+            // Enemy AI
+            for (const e of enemies) {
+                e.moveTimer--;
+                if (e.moveTimer <= 0) {
+                    const dirs = ['up', 'down', 'left', 'right'];
+                    const ddx = { up: 0, down: 0, left: -e.speed, right: e.speed };
+                    const ddy = { up: -e.speed, down: e.speed, left: 0, right: 0 };
+                    // Prefer toward player
+                    const toward = [];
+                    if (player.x < e.x) toward.push('left');
+                    if (player.x > e.x) toward.push('right');
+                    if (player.y < e.y) toward.push('up');
+                    if (player.y > e.y) toward.push('down');
+                    const candidates = [...toward, ...dirs.filter(d => !toward.includes(d))];
+                    let picked = candidates[0];
+                    for (const d of candidates) {
+                        if (canMove(e, ddx[d], ddy[d])) { picked = d; break; }
+                    }
+                    e.moveDir = picked;
+                    e.dir = picked;
+                    e.moveTimer = 30 + Math.random() * 40;
+                }
+                const mx = e.moveDir === 'left' ? -e.speed : e.moveDir === 'right' ? e.speed : 0;
+                const my = e.moveDir === 'up' ? -e.speed : e.moveDir === 'down' ? e.speed : 0;
+                if (canMove(e, mx, 0)) e.x += mx;
+                if (canMove(e, 0, my)) e.y += my;
+
+                // Enemy shoot randomly
+                if (e.reload > 0) {
+                    e.reload--;
+                } else if (Math.random() < 0.015) {
+                    shoot(e, e.dir, '#f66');
+                    e.reload = 60;
+                }
+            }
+
+            // Spawn enemies
+            if (enemies.length < 3 && Math.random() < 0.008) {
+                spawnEnemy();
+            }
+
+            // Update bullets
+            for (const b of bullets) {
+                b.x += b.vx;
+                b.y += b.vy;
+            }
+
+            // Bullet collisions
+            const bulletsToRemove = new Set();
+            const enemiesToRemove = new Set();
+
+            for (let i = 0; i < bullets.length; i++) {
+                const b = bullets[i];
+                // Out of bounds
+                if (b.x < 0 || b.x > W || b.y < 0 || b.y > H) {
+                    bulletsToRemove.add(i);
+                    continue;
+                }
+                // Wall collision
+                let hitWall = false;
+                for (const w of walls) {
+                    if (rectsCollide(b, w)) { hitWall = true; break; }
+                }
+                if (hitWall) { bulletsToRemove.add(i); continue; }
+
+                // Player bullet hits enemy
+                if (b.from === player) {
+                    for (let j = 0; j < enemies.length; j++) {
+                        if (rectsCollide(b, enemies[j])) {
+                            bulletsToRemove.add(i);
+                            enemiesToRemove.add(j);
+                            score += 10;
+                            scoreEl.textContent = score;
+                        }
+                    }
+                }
+
+                // Enemy bullet hits player
+                if (b.from !== player && rectsCollide(b, player)) {
+                    bulletsToRemove.add(i);
+                    gameOver = true;
+                }
+            }
+
+            // Clean up
+            bullets = bullets.filter((_, i) => !bulletsToRemove.has(i));
+            enemies = enemies.filter((_, i) => !enemiesToRemove.has(i));
+
+            // Player-wall collision (if player gets pushed into wall by enemy)
+            for (const w of walls) {
+                if (rectsCollide(player, w)) { gameOver = true; }
+            }
+        }
+
+        function drawTank(t, color) {
+            ctx.save();
+            ctx.translate(t.x + t.w / 2, t.y + t.h / 2);
+            const angle =
+                t.dir === 'up' ? 0 :
+                t.dir === 'down' ? Math.PI :
+                t.dir === 'left' ? -Math.PI / 2 :
+                Math.PI / 2;
+            ctx.rotate(angle);
+
+            // Body
+            ctx.fillStyle = color;
+            ctx.fillRect(-16, -14, 32, 28);
+            // Tracks
+            ctx.fillStyle = '#222';
+            ctx.fillRect(-18, -16, 6, 32);
+            ctx.fillRect(12, -16, 6, 32);
+            // Turret
+            ctx.fillStyle = color;
+            const darker = color === '#4a4' ? '#3a3' : '#a33';
+            ctx.fillStyle = darker;
+            ctx.fillRect(-5, -5, 10, 10);
+            // Barrel
+            ctx.fillStyle = '#888';
+            ctx.fillRect(-3, -22, 6, 20);
+            ctx.fillStyle = '#555';
+            ctx.fillRect(-2, -24, 4, 4);
+
+            ctx.restore();
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, W, H);
+
+            // Grid lines
+            ctx.strokeStyle = '#222';
+            ctx.lineWidth = 0.5;
+            for (let x = 0; x <= W; x += TILE) {
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+            }
+            for (let y = 0; y <= H; y += TILE) {
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+            }
+
+            // Walls
+            for (const w of walls) {
+                ctx.fillStyle = '#555';
+                ctx.fillRect(w.x, w.y, w.w, w.h);
+                ctx.strokeStyle = '#444';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
+                // Brick pattern
+                ctx.strokeStyle = '#444';
+                ctx.lineWidth = 0.5;
+                ctx.beginPath();
+                ctx.moveTo(w.x, w.y + w.h / 2);
+                ctx.lineTo(w.x + w.w, w.y + w.h / 2);
+                ctx.moveTo(w.x + w.w / 2, w.y);
+                ctx.lineTo(w.x + w.w / 2, w.y + w.h / 2);
+                ctx.moveTo(w.x + w.w / 4, w.y + w.h / 2);
+                ctx.lineTo(w.x + w.w / 4, w.y + w.h);
+                ctx.moveTo(w.x + w.w * 3 / 4, w.y + w.h / 2);
+                ctx.lineTo(w.x + w.w * 3 / 4, w.y + w.h);
+                ctx.stroke();
+            }
+
+            // Bullets
+            for (const b of bullets) {
+                ctx.fillStyle = b.color;
+                ctx.shadowColor = b.color;
+                ctx.shadowBlur = 6;
+                ctx.fillRect(b.x, b.y, b.w, b.h);
+                ctx.shadowBlur = 0;
+            }
+
+            // Enemies
+            for (const e of enemies) {
+                drawTank(e, e.color);
+            }
+
+            // Player
+            if (!gameOver) {
+                drawTank(player, player.color);
+            }
+
+            // Game over
+            if (gameOver) {
+                ctx.fillStyle = 'rgba(0,0,0,0.7)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#c44';
+                ctx.font = 'bold 48px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('GAME OVER', W / 2, H / 2 - 10);
+                ctx.fillStyle = '#aaa';
+                ctx.font = '18px sans-serif';
+                ctx.fillText('按 F5 重新开始', W / 2, H / 2 + 40);
+                ctx.textAlign = 'start';
+            }
+        }
+
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        // Init
+        generateWalls();
+        spawnEnemy();
+        spawnEnemy();
+        spawnEnemy();
+        loop();
+    </script>
+</body>
+</html>
